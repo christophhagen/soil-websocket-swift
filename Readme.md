@@ -1,0 +1,157 @@
+# SoilWebsocket
+
+WebSocket connections for [SOIL](https://github.com/DLR-RB/soil-core-swift) components, with both a server and a client.
+
+`WebSocketConnection` conforms to `FrameConnection` from SOIL. You can apply any `MessageEncoding` to it, and then use it with remote and hosted components like any other connection.
+A common use is connecting a JavaScript SOIL implementation in a browser or Node.js to Swift components.
+
+```swift
+import Soil
+import SoilWebsocket
+
+// Server: host a storage for every client that connects
+let storage = InMemoryStorage()
+let server = try await WebSocketServer(port: 8080, path: "/soil")
+for await connection in server.connections {
+    let messages = await connection.apply(encoding: JsonEncoding())
+    let hosted = await HostedStorage(hosting: storage, through: messages)
+    // Keep `hosted` alive for as long as the connection is used
+}
+
+// Client: use the storage of the server
+let connection = try await WebSocketConnection.connect(to: URL(string: "ws://localhost:8080/soil")!)
+let messages = await connection.apply(encoding: JsonEncoding())
+let remote = await RemoteStorage(connection: messages)
+let value = await remote.currentValue(for: ["sensor", "value"])
+```
+
+## Features
+
+- Server and client side, both providing a `FrameConnection`
+- Each SOIL frame is sent as exactly one WebSocket message, so no additional framing is needed
+- Frames are delivered to the receiver in order, one at a time
+- Compatible with the standard `WebSocket` API in browsers and Node.js
+- Binary or text messages for outgoing frames, both are accepted for incoming frames
+- Handles fragmented messages, pings and the closing handshake
+- Based on [SwiftNIO](https://github.com/apple/swift-nio), supporting macOS, Linux and Windows
+
+## Installation
+
+Add the package to the dependencies of your `Package.swift`, and add the product to your target:
+
+```swift
+.product(name: "soil-websocket-swift", package: "soil-websocket-swift")
+```
+
+The package requires Swift 6.2 or later, and supports macOS 13, iOS 16, tvOS 16, watchOS 9, Linux and Windows.
+
+## Usage
+
+### Server
+
+The server accepts websocket upgrade requests and provides each connected client through the `connections` stream:
+
+```swift
+let server = try await WebSocketServer(
+    host: "0.0.0.0",    // Listen on all interfaces (default)
+    port: 8080,         // Use 0 to select a free port, see `server.port`
+    path: "/soil"       // Only accept upgrades for this path, `nil` accepts all paths
+)
+
+for await connection in server.connections {
+    print("Client connected from \(connection.remoteAddress?.description ?? "unknown")")
+    // Set up components for the connection
+}
+```
+
+Requests with a different path, or plain HTTP requests, are answered with `400 Bad Request`.
+The `connections` stream should only be iterated once, and finishes when the server is closed.
+
+`server.close()` stops accepting new connections, but existing connections stay open.
+Close them individually with `connection.close()`.
+
+### Client
+
+Connect to a server by URL, or by host and port:
+
+```swift
+let connection = try await WebSocketConnection.connect(to: URL(string: "ws://localhost:8080/soil")!)
+
+let other = try await WebSocketConnection.connect(
+    host: "localhost",
+    port: 8080,
+    path: "/soil",
+    headers: ["Authorization": "Bearer ..."] // Additional headers for the upgrade request
+)
+```
+
+If the server rejects the upgrade, `connect` throws `WebSocketConnection.ConnectionError.upgradeRejected`.
+
+### Using a connection
+
+A `WebSocketConnection` is a SOIL `FrameConnection`.
+Apply an encoding to get a `MessageConnection` for remote and hosted components:
+
+```swift
+let messages = await connection.apply(encoding: JsonEncoding())
+```
+
+You can also exchange raw frames directly:
+
+```swift
+connection.setReceiver(myFrameReceiver)          // Receiver is referenced weakly
+await connection.send(message: Data([1, 2, 3])).wait()
+
+await connection.onClose { print("Connection closed") }
+await connection.close().wait()                  // Sends a close frame (code 1000), then closes the socket
+```
+
+### Configuration
+
+Server and client both accept a `WebSocketConfiguration`:
+
+```swift
+let configuration = WebSocketConfiguration(
+    maxMessageSize: 1 << 24, // Largest accepted incoming message (default: 16 MiB)
+    messageType: .text       // Send frames as text messages (default: .binary)
+)
+let server = try await WebSocketServer(port: 8080, configuration: configuration)
+```
+
+Messages larger than `maxMessageSize` close the connection.
+Use `.text` only with encodings that produce valid UTF-8, such as JSON.
+
+Both also accept an optional NIO `EventLoopGroup`. The default is `MultiThreadedEventLoopGroup.singleton`.
+
+## JavaScript clients
+
+Connect with the standard `WebSocket` API. Each WebSocket message contains exactly one SOIL frame:
+
+```javascript
+const socket = new WebSocket("ws://localhost:8080/soil");
+socket.binaryType = "arraybuffer"; // Receive binary messages as ArrayBuffer instead of Blob
+
+socket.onmessage = (event) => {
+    // event.data is an ArrayBuffer (binary) or a string (text messages)
+    soilConnection.receive(event.data);
+};
+
+// Strings and binary data are both accepted by the server
+socket.send(encodedFrame);
+```
+
+If the JavaScript side uses JSON encoding, configure the Swift side with `messageType: .text`, so that frames arrive as strings.
+
+## Limitations
+
+- Secure websockets (`wss://`) are not supported. Use a reverse proxy (e.g. nginx or Caddy) for TLS.
+- Incoming frames are buffered without a limit when the receiver is slower than the sender.
+- WebSocket extensions (e.g. `permessage-deflate`) and subprotocols are not negotiated.
+
+## Testing
+
+```bash
+swift test
+```
+
+The tests start a local server and connect clients to it. They cover message exchange in both directions, large and empty messages, closing, path rejection, and a `RemoteStorage` using a `HostedStorage` over a websocket.
