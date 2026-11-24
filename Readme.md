@@ -33,6 +33,7 @@ let value = await remote.currentValue(for: ["sensor", "value"])
 - Compatible with the standard `WebSocket` API in browsers and Node.js
 - Binary or text messages for outgoing frames, both are accepted for incoming frames
 - Handles fragmented messages, pings and the closing handshake
+- Secure websockets (`wss://`) on server and client, using [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl)
 - Based on [SwiftNIO](https://github.com/apple/swift-nio), supporting macOS, Linux and Windows
 
 ## Installation
@@ -42,6 +43,8 @@ Add the package to the dependencies of your `Package.swift`, and add the product
 ```swift
 .product(name: "soil-websocket-swift", package: "soil-websocket-swift")
 ```
+
+For secure websockets, also add `.product(name: "NIOSSL", package: "swift-nio-ssl")` to create TLS configurations.
 
 The package requires Swift 6.2 or later, and supports macOS 13, iOS 16, tvOS 16, watchOS 9, Linux and Windows.
 
@@ -123,6 +126,45 @@ Use `.text` only with encodings that produce valid UTF-8, such as JSON.
 
 Both also accept an optional NIO `EventLoopGroup`. The default is `MultiThreadedEventLoopGroup.singleton`.
 
+### Secure websockets
+
+Server and client accept a `TLSConfiguration` from `NIOSSL` to encrypt connections.
+Without one, connections are unencrypted (`ws://`).
+
+```swift
+import NIOSSL
+
+// Server: provide the certificate chain and private key
+let certificates = try NIOSSLCertificate.fromPEMFile("cert.pem")
+let key = try NIOSSLPrivateKey(file: "key.pem", format: .pem)
+let server = try await WebSocketServer(
+    port: 8443,
+    path: "/soil",
+    tlsConfiguration: .makeServerConfiguration(
+        certificateChain: certificates.map { .certificate($0) },
+        privateKey: .privateKey(key)
+    )
+)
+
+// Client: `wss://` URLs verify the server with the system trust roots
+let connection = try await WebSocketConnection.connect(to: URL(string: "wss://example.com/soil")!)
+
+// Client: trust a custom certificate authority, e.g. for self-signed certificates
+var tls = TLSConfiguration.makeClientConfiguration()
+tls.trustRoots = .certificates(try NIOSSLCertificate.fromPEMFile("ca.pem"))
+let other = try await WebSocketConnection.connect(
+    to: URL(string: "wss://localhost:8443/soil")!,
+    tlsConfiguration: tls
+)
+```
+
+The default port for `wss://` URLs is 443.
+Use `connect(host:port:...)` with a `tlsConfiguration` to connect securely by host and port.
+Passing a `tlsConfiguration` with a `ws://` URL throws `ConnectionError.invalidURL`.
+
+Browsers only connect to servers with a certificate they trust.
+For local development, create a locally trusted certificate, e.g. with [mkcert](https://github.com/FiloSottile/mkcert).
+
 ## JavaScript clients
 
 Connect with the standard `WebSocket` API. Each WebSocket message contains exactly one SOIL frame:
@@ -144,7 +186,6 @@ If the JavaScript side uses JSON encoding, configure the Swift side with `messag
 
 ## Limitations
 
-- Secure websockets (`wss://`) are not supported. Use a reverse proxy (e.g. nginx or Caddy) for TLS.
 - Incoming frames are buffered without a limit when the receiver is slower than the sender.
 - WebSocket extensions (e.g. `permessage-deflate`) and subprotocols are not negotiated.
 
@@ -155,3 +196,4 @@ swift test
 ```
 
 The tests start a local server and connect clients to it. They cover message exchange in both directions, large and empty messages, closing, path rejection, and a `RemoteStorage` using a `HostedStorage` over a websocket.
+TLS tests use the test certificates in `Tests/SoilWebsocketTests/TestCertificates.swift` (for testing only, the private key is public).

@@ -13,7 +13,9 @@ import Soil
  outgoing frames are sent as binary messages by default.
 
  Connections are created by a ``WebSocketServer`` for each connecting client,
- or by connecting to a server using ``connect(to:)`` or ``connect(host:port:path:headers:configuration:group:)``.
+ or by connecting to a server using ``connect(to:headers:configuration:tlsConfiguration:group:)``
+ or ``connect(host:port:path:headers:configuration:tlsConfiguration:group:)``.
+ Both unencrypted (`ws://`) and secure (`wss://`) connections are supported.
  */
 public final class WebSocketConnection: FrameConnection {
 

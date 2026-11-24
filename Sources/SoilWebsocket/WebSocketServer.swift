@@ -1,6 +1,7 @@
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+import NIOSSL
 import NIOWebSocket
 
 /**
@@ -32,24 +33,31 @@ public final class WebSocketServer: Sendable {
      - Parameter port: The port to listen on, use `0` to select a free port.
      - Parameter path: The path where websocket upgrades are accepted, or `nil` to accept all paths.
      - Parameter configuration: The options for the websocket connections
+     - Parameter tlsConfiguration: The TLS options to accept secure connections (`wss://`), or `nil` for unencrypted connections.
+     Create a configuration with `TLSConfiguration.makeServerConfiguration(certificateChain:privateKey:)`.
      - Parameter group: The event loop group to use for networking
-     - Throws: Errors when binding to the address fails.
+     - Throws: Errors when the TLS configuration is invalid, or when binding to the address fails.
      */
     public init(
         host: String = "0.0.0.0",
         port: Int,
         path: String? = nil,
         configuration: WebSocketConfiguration = .init(),
+        tlsConfiguration: TLSConfiguration? = nil,
         group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
     ) async throws {
         let (connections, continuation) = AsyncStream<WebSocketConnection>.makeStream()
         self.connections = connections
+        let sslContext = try tlsConfiguration.map(NIOSSLContext.init)
 
         let channel = try await ServerBootstrap(group: group)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(.socketOption(.tcp_nodelay), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
+                    if let sslContext {
+                        try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: sslContext))
+                    }
                     let upgrader = NIOTypedWebSocketServerUpgrader<Void>(
                         maxFrameSize: configuration.maxMessageSize,
                         shouldUpgrade: { channel, head in

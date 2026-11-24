@@ -1,4 +1,5 @@
 import Foundation
+import NIOSSL
 import Soil
 import Testing
 @testable import SoilWebsocket
@@ -31,14 +32,25 @@ private actor FrameCollector: FrameReceiver {
 }
 
 /// Start a server on a free port and connect a client to it
+/// - Parameter host: The host name used by the client
+/// - Parameter secure: Use TLS with the test certificates
 private func makePair(
+    host: String = "127.0.0.1",
+    secure: Bool = false,
     configuration: WebSocketConfiguration = .init()
 ) async throws -> (server: WebSocketServer, serverSide: WebSocketConnection, client: WebSocketConnection) {
-    let server = try await WebSocketServer(host: "127.0.0.1", port: 0, path: "/soil", configuration: configuration)
+    let server = try await WebSocketServer(
+        host: "127.0.0.1",
+        port: 0,
+        path: "/soil",
+        configuration: configuration,
+        tlsConfiguration: secure ? try TestCertificates.serverConfiguration() : nil
+    )
     let port = try #require(server.port)
     let client = try await WebSocketConnection.connect(
-        to: try #require(URL(string: "ws://127.0.0.1:\(port)/soil")),
-        configuration: configuration
+        to: try #require(URL(string: "\(secure ? "wss" : "ws")://\(host):\(port)/soil")),
+        configuration: configuration,
+        tlsConfiguration: secure ? try TestCertificates.clientConfiguration() : nil
     )
     var iterator = server.connections.makeAsyncIterator()
     let serverSide = try #require(await iterator.next())
@@ -124,4 +136,81 @@ private func makePair(
 
     await client.close().wait()
     await server.close()
+}
+
+// MARK: - Secure websockets
+
+@Test(arguments: ["127.0.0.1", "localhost"])
+func framesAreExchangedOverTLS(host: String) async throws {
+    let (server, serverSide, client) = try await makePair(host: host, secure: true)
+    let serverReceiver = FrameCollector()
+    let clientReceiver = FrameCollector()
+    serverSide.setReceiver(serverReceiver)
+    client.setReceiver(clientReceiver)
+
+    let large = Data((0..<1_000_000).map { UInt8(truncatingIfNeeded: $0) })
+    let messages = [Data("Hello".utf8), Data(), large]
+    for message in messages {
+        client.send(message: message)
+        serverSide.send(message: message)
+    }
+
+    await serverReceiver.waitFor(count: messages.count)
+    await clientReceiver.waitFor(count: messages.count)
+    #expect(await serverReceiver.frames == messages)
+    #expect(await clientReceiver.frames == messages)
+
+    await client.close().wait()
+    #expect(await !client.isOpen())
+    await server.close()
+}
+
+@Test func messagesOverEncodedTLSConnection() async throws {
+    let (server, serverSide, client) = try await makePair(secure: true)
+    let remote = await RemoteStorage(connection: await client.apply(encoding: JsonEncoding()))
+    let storage = InMemoryStorage()
+    let hosted = await HostedStorage(hosting: storage, through: await serverSide.apply(encoding: JsonEncoding()))
+
+    await storage.accept(.integer(42), for: ["a", "b"], at: .current()).wait()
+    #expect(await remote.currentValue(for: ["a", "b"]) == .integer(42))
+    withExtendedLifetime(hosted) { }
+
+    await client.close().wait()
+    await server.close()
+}
+
+@Test func untrustedServerCertificateIsRejected() async throws {
+    let server = try await WebSocketServer(
+        host: "127.0.0.1",
+        port: 0,
+        tlsConfiguration: try TestCertificates.serverConfiguration()
+    )
+    let port = try #require(server.port)
+    // The default trust roots don't include the test certificate authority
+    await #expect(throws: NIOSSLError.self) {
+        _ = try await WebSocketConnection.connect(to: try #require(URL(string: "wss://localhost:\(port)/")))
+    }
+    await server.close()
+}
+
+@Test func unencryptedClientIsRejectedByTLSServer() async throws {
+    let server = try await WebSocketServer(
+        host: "127.0.0.1",
+        port: 0,
+        tlsConfiguration: try TestCertificates.serverConfiguration()
+    )
+    let port = try #require(server.port)
+    await #expect(throws: (any Error).self) {
+        _ = try await WebSocketConnection.connect(host: "127.0.0.1", port: port)
+    }
+    await server.close()
+}
+
+@Test func tlsConfigurationRequiresSecureScheme() async throws {
+    await #expect(throws: WebSocketConnection.ConnectionError.invalidURL) {
+        _ = try await WebSocketConnection.connect(
+            to: try #require(URL(string: "ws://localhost:1/")),
+            tlsConfiguration: try TestCertificates.clientConfiguration()
+        )
+    }
 }
