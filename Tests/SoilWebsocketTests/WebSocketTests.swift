@@ -95,6 +95,25 @@ private func makePair(
     await server.close()
 }
 
+@Test func framesAreBufferedUntilReceiverIsSet() async throws {
+    let (server, serverSide, client) = try await makePair()
+
+    // Send frames before the server sets a receiver
+    let messages = (0..<20).map { Data("Message \($0)".utf8) }
+    for message in messages {
+        await client.send(message: message).wait()
+    }
+    try await Task.sleep(for: .milliseconds(100))
+
+    let receiver = FrameCollector()
+    serverSide.setReceiver(receiver)
+    await receiver.waitFor(count: messages.count)
+    #expect(await receiver.frames == messages)
+
+    await client.close().wait()
+    await server.close()
+}
+
 @Test func closingNotifiesRemote() async throws {
     let (server, serverSide, client) = try await makePair()
     #expect(await serverSide.isOpen())

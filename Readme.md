@@ -30,6 +30,7 @@ let value = await remote.currentValue(for: ["sensor", "value"])
 - Server and client side, both providing a `FrameConnection`
 - Each SOIL frame is sent as exactly one WebSocket message, so no additional framing is needed
 - Frames are delivered to the receiver in order, one at a time
+- Frames received before a receiver is set are buffered, so that no frames are lost while setting up components
 - Compatible with the standard `WebSocket` API in browsers and Node.js
 - Binary or text messages for outgoing frames, both are accepted for incoming frames
 - Handles fragmented messages, pings and the closing handshake
@@ -102,10 +103,10 @@ let messages = await connection.apply(encoding: JsonEncoding())
 You can also exchange raw frames directly:
 
 ```swift
-connection.setReceiver(myFrameReceiver)          // Receiver is referenced weakly
+connection.setReceiver(myFrameReceiver)          // Receiver is referenced weakly, earlier frames are buffered until set
 await connection.send(message: Data([1, 2, 3])).wait()
 
-await connection.onClose { print("Connection closed") }
+await connection.onClose { print("Connection closed") } // Runs after all received frames are delivered
 await connection.close().wait()                  // Sends a close frame (code 1000), then closes the socket
 ```
 
@@ -165,6 +166,18 @@ Passing a `tlsConfiguration` with a `ws://` URL throws `ConnectionError.invalidU
 Browsers only connect to servers with a certificate they trust.
 For local development, create a locally trusted certificate, e.g. with [mkcert](https://github.com/FiloSottile/mkcert).
 
+## Authentication
+
+To authenticate clients, use [SoilAuthentication](https://github.com/DLR-RB/soil-security-swift) from `soil-security-swift`.
+It performs a handshake with SOIL messages at the start of a connection, which also works for browser clients, since they can't set HTTP headers for websockets:
+
+```swift
+for await connection in server.connections {
+    let messages = try await connection.acceptAuthentication(using: TokenVerification(token: "secret"), encoding: JsonEncoding())
+    ...
+}
+```
+
 ## JavaScript clients
 
 Connect with the standard `WebSocket` API. Each WebSocket message contains exactly one SOIL frame:
@@ -186,7 +199,7 @@ If the JavaScript side uses JSON encoding, configure the Swift side with `messag
 
 ## Limitations
 
-- Incoming frames are buffered without a limit when the receiver is slower than the sender.
+- Incoming frames are buffered without a limit when the receiver is slower than the sender, or not yet set.
 - WebSocket extensions (e.g. `permessage-deflate`) and subprotocols are not negotiated.
 
 ## Testing

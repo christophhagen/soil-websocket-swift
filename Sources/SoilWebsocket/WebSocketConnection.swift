@@ -28,6 +28,12 @@ public final class WebSocketConnection: FrameConnection {
     /// The receiver of incoming frames (weakly referenced, like other SOIL connections)
     private let receiver = NIOLockedValueBox(WeakReceiver())
 
+    /// Completed when a receiver is set for the first time, or when the connection is closed
+    private let deliveryStarted: EventLoopPromise<Void>
+
+    /// Completed when the connection is closed, and all received frames are delivered
+    private let framesDelivered: EventLoopPromise<Void>
+
     /**
      Create a connection and attach the websocket handlers to the channel.
      - Note: Must be called on the event loop of the channel, after the websocket upgrade completed.
@@ -35,6 +41,10 @@ public final class WebSocketConnection: FrameConnection {
     init(channel: any Channel, isClient: Bool, configuration: WebSocketConfiguration) throws {
         self.channel = channel
         self.opcode = configuration.messageType.opcode
+        let deliveryStarted = channel.eventLoop.makePromise(of: Void.self)
+        self.deliveryStarted = deliveryStarted
+        let framesDelivered = channel.eventLoop.makePromise(of: Void.self)
+        self.framesDelivered = framesDelivered
 
         let (frames, continuation) = AsyncStream<Data>.makeStream()
         try channel.pipeline.syncOperations.addHandlers(
@@ -46,12 +56,18 @@ public final class WebSocketConnection: FrameConnection {
             WebSocketFrameHandler(isClient: isClient, frames: continuation)
         )
 
+        // Frames are buffered until the first receiver is set, so that no frames are lost while setting up components.
+        // Delivery also starts when the channel closes, to drop remaining frames and notify about the closing.
+        channel.closeFuture.whenComplete { _ in self.startDelivery() }
+
         // Forward frames in order, waiting for each to be processed.
         // The task ends when the channel is closed.
         Task {
+            try? await deliveryStarted.futureResult.get()
             for await frame in frames {
                 await self.receiver.withLockedValue { $0.value }?.accept(frame: frame).wait()
             }
+            framesDelivered.succeed()
         }
     }
 
@@ -81,7 +97,21 @@ public final class WebSocketConnection: FrameConnection {
     @discardableResult
     public func setReceiver(_ receiver: (any FrameReceiver)?) -> any Request {
         self.receiver.withLockedValue { $0.value = receiver }
+        if receiver != nil {
+            startDelivery()
+        }
         return CompletedRequest()
+    }
+
+    /// Start forwarding received frames to the receiver, if not already started
+    private func startDelivery() {
+        let isFirst = receiver.withLockedValue { state in
+            defer { state.isDelivering = true }
+            return !state.isDelivering
+        }
+        if isFirst {
+            deliveryStarted.succeed()
+        }
     }
 
     public func getReceiver() async -> (any FrameReceiver)? {
@@ -111,8 +141,13 @@ public final class WebSocketConnection: FrameConnection {
         return FutureRequest(closed)
     }
 
+    /**
+     Execute a closure when the connection is closed.
+
+     The closure runs after all frames received before closing are delivered to the receiver.
+     */
     public func onClose(perform block: @escaping @Sendable () -> Void) async {
-        channel.closeFuture.whenComplete { _ in block() }
+        framesDelivered.futureResult.whenComplete { _ in block() }
     }
 }
 
@@ -122,6 +157,9 @@ public final class WebSocketConnection: FrameConnection {
 private struct WeakReceiver {
 
     weak var value: (any FrameReceiver)?
+
+    /// Indicate if frames are forwarded to the receiver, or buffered until a receiver is set
+    var isDelivering = false
 }
 
 /// A request that completes with an event loop future
