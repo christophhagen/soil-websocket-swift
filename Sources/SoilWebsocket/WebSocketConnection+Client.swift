@@ -94,7 +94,7 @@ extension WebSocketConnection {
         let requestHead = HTTPRequestHead(version: .http1_1, method: .GET, uri: path, headers: headers)
 
         let upgradeResult: EventLoopFuture<WebSocketConnection?> = try await ClientBootstrap(group: group)
-            .channelOption(.socketOption(.tcp_nodelay), value: 1)
+            .channelOption(.tcpOption(.tcp_nodelay), value: 1)
             .connect(host: host, port: port) { channel in
                 channel.eventLoop.makeCompletedFuture {
                     if let sslContext {
