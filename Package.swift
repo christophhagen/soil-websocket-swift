@@ -3,7 +3,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "soil-websocket-swift",
+    name: "SoilWebsocket",
     platforms: [
         .macOS(.v13),
         .iOS(.v16),
