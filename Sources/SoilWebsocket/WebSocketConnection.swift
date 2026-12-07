@@ -94,6 +94,15 @@ public final class WebSocketConnection: FrameConnection {
         return FutureRequest(channel.writeAndFlush(frame))
     }
 
+    /**
+     Set the receiver of incoming frames.
+
+     The receiver is referenced weakly, so it must be kept alive elsewhere.
+     Frames received before the first receiver is set are buffered and delivered once a receiver is set.
+     Frames are delivered in order, and the next frame is only delivered after the previous one is processed.
+     - Parameter receiver: The new receiver, or `nil` to drop incoming frames
+     - Returns: A completed request, since the receiver is set immediately
+     */
     @discardableResult
     public func setReceiver(_ receiver: (any FrameReceiver)?) -> any Request {
         self.receiver.withLockedValue { $0.value = receiver }
@@ -114,12 +123,14 @@ public final class WebSocketConnection: FrameConnection {
         }
     }
 
+    /// The current receiver of incoming frames, if it is still alive
     public func getReceiver() async -> (any FrameReceiver)? {
         receiver.withLockedValue { $0.value }
     }
 
     // MARK: Connection
 
+    /// Indicate if the underlying socket is still connected
     public func isOpen() async -> Bool {
         channel.isActive
     }
@@ -128,6 +139,7 @@ public final class WebSocketConnection: FrameConnection {
      Close the connection.
 
      Sends a websocket close frame with status `1000` (normal closure), and then closes the socket.
+     - Returns: A request which completes when the socket is closed.
      */
     @discardableResult
     public func close() -> any Request {
@@ -145,6 +157,7 @@ public final class WebSocketConnection: FrameConnection {
      Execute a closure when the connection is closed.
 
      The closure runs after all frames received before closing are delivered to the receiver.
+     - Parameter block: The closure to execute
      */
     public func onClose(perform block: @escaping @Sendable () -> Void) async {
         framesDelivered.futureResult.whenComplete { _ in block() }

@@ -141,8 +141,8 @@ private func makePair(
 
 @Test func messagesOverEncodedConnection() async throws {
     let (server, serverSide, client) = try await makePair(configuration: .init(messageType: .text))
-    let serverMessages = await serverSide.apply(encoding: JsonEncoding())
-    let clientMessages = await client.apply(encoding: JsonEncoding())
+    let serverMessages = await serverSide.apply(encoding: JsonMessageEncoding())
+    let clientMessages = await client.apply(encoding: JsonMessageEncoding())
 
     let storage = InMemoryStorage()
     let remote = await RemoteStorage(connection: clientMessages)
@@ -186,9 +186,9 @@ func framesAreExchangedOverTLS(host: String) async throws {
 
 @Test func messagesOverEncodedTLSConnection() async throws {
     let (server, serverSide, client) = try await makePair(secure: true)
-    let remote = await RemoteStorage(connection: await client.apply(encoding: JsonEncoding()))
+    let remote = await RemoteStorage(connection: await client.apply(encoding: JsonMessageEncoding()))
     let storage = InMemoryStorage()
-    let hosted = await HostedStorage(hosting: storage, through: await serverSide.apply(encoding: JsonEncoding()))
+    let hosted = await HostedStorage(hosting: storage, through: await serverSide.apply(encoding: JsonMessageEncoding()))
 
     await storage.accept(.integer(42), for: ["a", "b"], at: .current()).wait()
     #expect(await remote.currentValue(for: ["a", "b"]) == .integer(42))

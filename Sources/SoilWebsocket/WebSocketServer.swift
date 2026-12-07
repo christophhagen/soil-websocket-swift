@@ -13,7 +13,7 @@ import NIOWebSocket
  ```swift
  let server = try await WebSocketServer(port: 8080, path: "/soil")
  for await connection in server.connections {
-     let messages = await connection.apply(encoding: JsonEncoding())
+     let messages = await connection.apply(encoding: JsonMessageEncoding())
      ...
  }
  ```
