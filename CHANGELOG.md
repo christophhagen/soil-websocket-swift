@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.0.1
+
+Bugfix release
+- Fixes an issue where bytes were dropped immediately after connection upgrade, causing the first message to be lost
+
 ## 1.0.0
 
 The first release of WebSocket connections for SOIL in Swift.
