@@ -116,8 +116,12 @@ extension WebSocketConnection {
                             channel.close().map { nil }
                         }
                     )
+                    var pipelineConfiguration = NIOUpgradableHTTPClientPipelineConfiguration(upgradeConfiguration: upgradeConfiguration)
+                    // The server may send frames right after the upgrade response, which then arrive in the same read.
+                    // These bytes remain in the HTTP decoder, and would be dropped when it is removed after the upgrade.
+                    pipelineConfiguration.leftOverBytesStrategy = .forwardBytes
                     return try channel.pipeline.syncOperations.configureUpgradableHTTPClientPipeline(
-                        configuration: .init(upgradeConfiguration: upgradeConfiguration)
+                        configuration: pipelineConfiguration
                     )
                 }
             }
